@@ -18,10 +18,7 @@ jobs:
 
       - name: Extract source ZIP
         run: |
-          unzip -o PayTrack_v2.5_Source.zip -d extracted
-          PROJECT=$(find extracted -name settings.gradle -print -quit)
-          test -n "$PROJECT"
-          cp -a "$(dirname "$PROJECT")/." .
+          unzip -o PayTrack_v2.6_Source.zip -d extracted
 
       - name: Setup Java
         uses: actions/setup-java@v4
