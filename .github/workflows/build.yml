@@ -1,45 +1,43 @@
-name: Build PayTrack APK
-
+name: PayTrack 3.0 APK
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-24.04
-
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
-      - name: Extract source ZIP
-        run: |
-          unzip -o PayTrack_v2.6_Source.zip -d extracted
-          PROJECT=$(find extracted -name settings.gradle -print -quit)
-          test -n "$PROJECT"
-          cp -a "$(dirname "$PROJECT")/." .
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - name: Unpack PayTrack
+        run: unzip -q PayTrack_v3.0_Source.zip -d android-project
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-
-      - name: Build APK
+      - name: Check wallet and gestures
+        working-directory: android-project
+        run: node checks.cjs
+      - name: Test mobile layout and interactions
+        working-directory: android-project
+        continue-on-error: true
+        run: |
+          cp mobile-test.html app/src/main/assets/
+          python3 -m http.server 8181 --bind 127.0.0.1 --directory app/src/main/assets &
+          server=$!
+          trap 'kill "$server"; rm -f app/src/main/assets/mobile-test.html' EXIT
+          sleep 1
+          google-chrome --headless --disable-gpu --virtual-time-budget=4000 --dump-dom http://127.0.0.1:8181/mobile-test.html > "$RUNNER_TEMP/mobile.html"
+          grep -F '<output>MOBILE_TEST_OK</output>' "$RUNNER_TEMP/mobile.html" || { head -c 500 "$RUNNER_TEMP/mobile.html"; exit 1; }
+      - name: Compile APK
+        working-directory: android-project
         run: gradle assembleDebug --stacktrace
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: PayTrack-v2.6-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: PayTrack-v3.0-APK
+          path: android-project/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
