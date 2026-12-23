@@ -1,43 +1,57 @@
-name: PayTrack 3.0 APK
+name: PayTrack 4 Android
 on:
   push:
     branches: [main]
+    paths: ['PayTrack4.zip', '.github/workflows/build.yml']
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: paytrack-android
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 24
     steps:
-      - uses: actions/checkout@v4
-      - name: Unpack PayTrack
-        run: unzip -q PayTrack_v3.0_Source.zip -d android-project
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - run: unzip -q PayTrack4.zip -d project
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
         with:
-          gradle-version: '8.7'
-      - name: Check wallet and gestures
-        working-directory: android-project
-        run: node checks.cjs
-      - name: Test mobile layout and interactions
-        working-directory: android-project
-        continue-on-error: true
+          gradle-version: '8.9'
+      - name: Run ledger and encrypted backup tests and build APK
+        working-directory: project
         run: |
-          cp mobile-test.html app/src/main/assets/
-          python3 -m http.server 8181 --bind 127.0.0.1 --directory app/src/main/assets &
-          server=$!
-          trap 'kill "$server"; rm -f app/src/main/assets/mobile-test.html' EXIT
-          sleep 1
-          google-chrome --headless --disable-gpu --virtual-time-budget=4000 --dump-dom http://127.0.0.1:8181/mobile-test.html > "$RUNNER_TEMP/mobile.html"
-          grep -F '<output>MOBILE_TEST_OK</output>' "$RUNNER_TEMP/mobile.html" || { head -c 500 "$RUNNER_TEMP/mobile.html"; exit 1; }
-      - name: Compile APK
-        working-directory: android-project
-        run: gradle assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
+          set -o pipefail
+          gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest --console plain 2>&1 | tee /tmp/paytrack-build.log || {
+            grep '^e: ' /tmp/paytrack-build.log | head -40 | while read -r msg; do echo "::error::$msg"; done
+            exit 1
+          }
+          cp app/build/outputs/apk/debug/app-debug.apk PayTrack4.apk
+      - uses: actions/upload-artifact@v5
         with:
-          name: PayTrack-v3.0-APK
-          path: android-project/app/build/outputs/apk/debug/*.apk
+          name: PayTrack4
+          path: project/PayTrack4.apk
           if-no-files-found: error
+      - name: Run phone smoke tests
+        if: hashFiles('project/app/src/androidTest/**/*.kt') != ''
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: hashFiles('project/app/src/androidTest/**/*.kt') != ''
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: cd project && gradle connectedDebugAndroidTest
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: PayTrack-test-reports
+          path: project/app/build/reports/
