@@ -1,4 +1,4 @@
-name: PayTrack 4 Android
+name: PayTrack 5 Android
 on:
   push:
     branches: [main]
@@ -6,13 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       api_level:
-        description: 'Android Emulator API level (35 for Android 15, 36 for Android 16)'
+        description: 'Android Emulator API level'
         required: false
         default: '35'
         type: choice
-        options:
-          - '35'
-          - '36'
+        options: ['35', '36']
 permissions:
   contents: read
 concurrency:
@@ -21,7 +19,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
       - run: unzip -q PayTrack4.zip -d project
@@ -32,29 +30,47 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.9'
-      - name: Run unit tests and build Debug + AndroidTest APKs
-        working-directory: project
+      - name: Decode release keystore (if configured)
+        env:
+          PT_KEYSTORE_B64: ${{ secrets.PT_KEYSTORE_B64 }}
         run: |
-          set -o pipefail
-          gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest --console plain 2>&1 | tee /tmp/paytrack-build.log || {
-            grep '^e: ' /tmp/paytrack-build.log | head -40 | while read -r msg; do echo "::error::$msg"; done
-            exit 1
-          }
-          cp app/build/outputs/apk/debug/app-debug.apk PayTrack4.apk
+          if [ -n "$PT_KEYSTORE_B64" ]; then
+            echo "$PT_KEYSTORE_B64" | base64 --decode > /tmp/paytrack-release.jks
+            echo "PT_KEY_FILE=/tmp/paytrack-release.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Unit tests and APK builds
+        working-directory: project
+        env:
+          PT_TEST_SIGNING: 'true'
+          PT_ALIAS: ${{ secrets.PT_ALIAS }}
+          PT_STORE_PASSWORD: ${{ secrets.PT_STORE_PASSWORD }}
+          PT_KEY_PASSWORD: ${{ secrets.PT_KEY_PASSWORD }}
+        run: |
+          gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest assembleRelease --console plain --stacktrace
+          test -f app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@v5
         with:
-          name: PayTrack4
-          path: project/PayTrack4.apk
+          name: PayTrack5-optimized
+          path: project/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+      - uses: actions/upload-artifact@v5
+        with:
+          name: PayTrack5-debug
+          path: project/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: PayTrack-r8-mapping
+          path: project/app/build/outputs/mapping/release/
+          if-no-files-found: ignore
       - name: Enable KVM for Android Emulator
-        if: hashFiles('project/app/src/androidTest/**/*.kt') != ''
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Run Android Instrumentation Tests
         uses: reactivecircus/android-emulator-runner@v2
-        if: hashFiles('project/app/src/androidTest/**/*.kt') != ''
         with:
           api-level: ${{ inputs.api_level || '35' }}
           arch: x86_64
@@ -69,3 +85,6 @@ jobs:
         with:
           name: PayTrack-test-reports
           path: project/app/build/reports/
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f /tmp/paytrack-release.jks
